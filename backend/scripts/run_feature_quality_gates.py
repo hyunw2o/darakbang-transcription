@@ -26,6 +26,7 @@ PYTHON_FILES = [
     "backend/scripts/check_transcript_fidelity.py",
     "backend/scripts/check_transcription_language.py",
     "backend/meeting_speakers.py",
+    "backend/terminology_rag.py",
     "backend/worker.py",
     "backend/scripts/export_correction_finetune_dataset.py",
     "backend/scripts/manage_correction_finetune.py",
@@ -35,6 +36,8 @@ PYTHON_FILES = [
     "backend/scripts/smoke_transcription_api.py",
     "backend/scripts/check_login_required.py",
     "backend/scripts/check_meeting_speakers.py",
+    "backend/scripts/check_terminology_rag.py",
+    "backend/scripts/evaluate_terminology_rag.py",
     "backend/scripts/check_transcript_wording.py",
     "backend/scripts/smoke_glossary_api.py",
     "backend/scripts/smoke_correction_sample_api.py",
@@ -237,6 +240,7 @@ def run_special_term_sample() -> None:
 def run_script_self_tests() -> None:
     run_command([sys.executable, "backend/scripts/check_transcript_fidelity.py"])
     run_command([sys.executable, "backend/scripts/check_transcription_language.py"])
+    run_command([sys.executable, "backend/scripts/check_terminology_rag.py"])
     run_command([sys.executable, "backend/scripts/check_meeting_speakers.py"])
     run_command([sys.executable, "backend/scripts/check_feature_readiness.py", "--self-test"])
     run_command([sys.executable, "backend/scripts/export_correction_finetune_dataset.py", "--self-test", "--dry-run", "--min-kept", "1"])

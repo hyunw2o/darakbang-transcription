@@ -62,6 +62,13 @@ from transcript_fidelity import (
     render_units,
     source_units,
 )
+from terminology_rag import (
+    TermIndex,
+    build_terms as build_retrieval_terms,
+    retry_prompt as build_retrieval_prompt,
+    safe_candidate as safe_retrieval_candidate,
+    terminology_only_improvement,
+)
 
 try:
     import stripe
@@ -558,6 +565,11 @@ WHISPER_PREVIOUS_CONTEXT_CHARS = max(
     100,
     min(1200, int(os.getenv("WHISPER_PREVIOUS_CONTEXT_CHARS", "600"))),
 )
+TERMINOLOGY_RAG_MODE = os.getenv("TERMINOLOGY_RAG_MODE", "shadow").strip().lower()
+if TERMINOLOGY_RAG_MODE not in {"off", "shadow", "on"}:
+    TERMINOLOGY_RAG_MODE = "shadow"
+TERMINOLOGY_RAG_TOP_K = max(1, min(12, int(os.getenv("TERMINOLOGY_RAG_TOP_K", "6"))))
+TERMINOLOGY_RAG_MAX_EXTRA_RETRIES = max(0, min(12, int(os.getenv("TERMINOLOGY_RAG_MAX_EXTRA_RETRIES", "4"))))
 
 # 외부 프로세스/LLM 타임아웃
 FFMPEG_PROCESS_TIMEOUT_SECONDS = max(30, int(os.getenv("FFMPEG_PROCESS_TIMEOUT_SECONDS", "300")))
@@ -6188,6 +6200,7 @@ def _chunk_manifest(chunks: list[dict], status: str | None = None) -> list[dict]
             "duration": round(float(chunk.get("duration") or 0.0), 3),
             "status": status or str(chunk.get("status") or "pending"),
             "boundary_review": bool(chunk.get("boundary_review")),
+            **({"terminology_rag": chunk["terminology_rag"]} if "terminology_rag" in chunk else {}),
         })
     return manifest
 
@@ -6774,6 +6787,9 @@ def whisper_transcribe(
     task_id: str | None = None,
     custom_terms: list[str] = None,
     progress_callback=None,
+    *,
+    glossary_entries: list[dict] | None = None,
+    rag_mode: str | None = None,
 ) -> str:
     """
     OpenAI Whisper API로 오디오 → 텍스트 변환.
@@ -6788,6 +6804,21 @@ def whisper_transcribe(
     whisper_prompt = _build_compact_whisper_prompt(language, transcription_type, custom_terms)
     transcription_models = _get_openai_transcription_model_candidates()
     print(f"  OpenAI transcription models: {', '.join(transcription_models)}")
+    mode = TERMINOLOGY_RAG_MODE if rag_mode is None else rag_mode
+    if mode not in {"off", "shadow", "on"}:
+        raise ValueError("rag_mode must be off, shadow, or on")
+    term_index = None
+    if mode != "off":
+        try:
+            term_index = TermIndex(build_retrieval_terms(
+                glossary_entries=glossary_entries or [],
+                custom_terms=_normalize_whisper_prompt_terms(custom_terms),
+                transcription_type=transcription_type,
+                language=language,
+            ))
+        except Exception as exc:
+            print(f"Terminology index unavailable ({type(exc).__name__}); continuing without retrieval.")
+
     chunks = split_audio_file(file_path, transcription_type, progress_callback=progress_callback)
     all_results: list[dict] = [{} for _ in chunks]
 
@@ -7089,12 +7120,40 @@ def whisper_transcribe(
             chunk_manifest=_chunk_manifest(chunks),
         )
         low_confidence_indexes: list[int] = []
+        retrieval_hits = {}
+        # Freeze the first pass so earlier retries do not change later retrieval queries.
+        first_pass = [dict(result) for result in all_results]
+        if term_index:
+            for index, result in enumerate(first_pass):
+                try:
+                    previous = str(first_pass[index - 1].get("text") or "") if index else ""
+                    hits = term_index.search(str(result.get("text") or ""), previous, top_k=TERMINOLOGY_RAG_TOP_K)
+                    retrieval_hits[index] = hits
+                    chunks[index]["terminology_rag"] = {
+                        "mode": mode, "retrieved_count": len(hits),
+                        "suspect_count": sum(hit.suspect for hit in hits),
+                        "outcome": "observed" if mode == "shadow" else "not_retried",
+                    }
+                except Exception as exc:
+                    print(f"Terminology search skipped ({type(exc).__name__}).")
         if WHISPER_SELECTIVE_RETRY_ENABLED:
             retry_candidates: list[tuple[int, list[str]]] = []
             for index, (chunk, result) in enumerate(zip(chunks, all_results)):
                 reasons = _transcription_retry_reasons(result, chunk, len(chunks))
                 if reasons:
                     retry_candidates.append((index, reasons))
+            if mode == "on":
+                scheduled = {index for index, _ in retry_candidates}
+                extra_candidates = [
+                    (index, hits) for index, hits in retrieval_hits.items()
+                    if index not in scheduled and any(hit.suspect for hit in hits)
+                ]
+                extra_candidates.sort(key=lambda item: -max(hit.score for hit in item[1] if hit.suspect))
+                extra_budget = min(TERMINOLOGY_RAG_MAX_EXTRA_RETRIES, max(1, math.ceil(len(chunks) * 0.25)))
+                for index, _ in extra_candidates[:extra_budget]:
+                    retry_candidates.append((index, ["term_candidate"]))
+                for index, _ in extra_candidates[extra_budget:]:
+                    chunks[index]["terminology_rag"]["outcome"] = "budget_deferred"
             low_confidence_indexes = [index for index, _ in retry_candidates]
 
             for retry_position, (index, reasons) in enumerate(retry_candidates, start=1):
@@ -7116,6 +7175,11 @@ def whisper_transcribe(
                 if previous_context:
                     retry_prompt = f"{retry_prompt}\n{context_label}: {previous_context}"
                 retry_prompt = retry_prompt[-WHISPER_PROMPT_MAX_CHARS:]
+                baseline_retry_prompt = retry_prompt
+                hits = retrieval_hits.get(index, []) if mode == "on" else []
+                if hits:
+                    retrieval_context = str(first_pass[index - 1].get("text") or "") if index else ""
+                    retry_prompt = build_retrieval_prompt(hits, retrieval_context, language, WHISPER_PROMPT_MAX_CHARS)
                 _notify_pipeline_progress(
                     progress_callback,
                     "retranscribing",
@@ -7130,20 +7194,30 @@ def whisper_transcribe(
                         index,
                         str(chunk["path"]),
                         retry_prompt,
-                        usage_operation="selective_retry",
+                        usage_operation="terminology_rag_retry" if hits else "selective_retry",
                         processed_seconds=float(chunk.get("duration") or 0.0),
                     )
                     chosen = _prefer_retry_transcription(result, retry_result)
+                    if hits:
+                        if not safe_retrieval_candidate(result, retry_result, hits) or _contains_pathological_repeats(str(retry_result.get("text") or "")):
+                            chosen = result
+                        elif terminology_only_improvement(result, retry_result, hits):
+                            chosen = retry_result
+                        elif reasons == ["term_candidate"]:
+                            chosen = result
+                        chunks[index]["terminology_rag"]["outcome"] = "accepted" if chosen is retry_result else "kept_original"
                 except Exception as exc:
                     print(f"  Chunk {index+1}: selective retry failed; keeping primary transcript: {exc}")
                     chosen = result
+                    if hits:
+                        chunks[index]["terminology_rag"]["outcome"] = "retry_failed"
 
                 unresolved_reasons = _transcription_retry_reasons(chosen, chunk, len(chunks))
                 if unresolved_reasons and WHISPER_TIMESTAMP_AUDIT_ENABLED:
                     audit = _transcribe_with_whisper_timestamp_audit(
                         str(chunk["path"]),
                         language,
-                        retry_prompt,
+                        baseline_retry_prompt,
                         task_id=task_id,
                         processed_seconds=float(chunk.get("duration") or 0.0),
                     )
@@ -7169,6 +7243,16 @@ def whisper_transcribe(
                         if _prefer_retry_transcription(chosen, audit_result) is audit_result:
                             chosen = audit_result
                             unresolved_reasons = _transcription_retry_reasons(chosen, chunk, len(chunks))
+                            if hits:
+                                chunks[index]["terminology_rag"]["outcome"] = "audit_selected"
+
+                if hits and any(hit.suspect for hit in hits):
+                    try:
+                        remaining_hits = term_index.search(str(chosen.get("text") or ""), top_k=TERMINOLOGY_RAG_TOP_K)
+                    except Exception:
+                        remaining_hits = hits
+                    if any(hit.suspect for hit in remaining_hits):
+                        unresolved_reasons.append("term_uncertain")
 
                 if unresolved_reasons:
                     chosen["needs_review"] = True
@@ -7795,9 +7879,10 @@ def _process_transcription_sync(
                 "characters": 0,
                 "error": None,
             })
+        runtime_glossary_entries = [] if is_guest else _fetch_active_user_glossary_entries(user_id)
         runtime_custom_terms = _merge_custom_terms(
             custom_terms,
-            [] if is_guest else _fetch_active_user_glossary_prompt_terms(user_id),
+            _glossary_entries_to_prompt_terms(runtime_glossary_entries),
         )
         if runtime_custom_terms:
             print(f"[{task_id}] Custom/user glossary terms loaded: {len(runtime_custom_terms)}")
@@ -7831,6 +7916,7 @@ def _process_transcription_sync(
                     task_id=task_id,
                     custom_terms=runtime_custom_terms,
                     progress_callback=report_pipeline_progress,
+                    glossary_entries=runtime_glossary_entries,
                 )
                 whisper_elapsed = time.perf_counter() - whisper_started_at
                 print(
@@ -8999,7 +9085,7 @@ def _format_user_glossary_prompt_term(row: dict) -> str | None:
     return f"{term} ({'; '.join(details)})"
 
 
-def _fetch_active_user_glossary_prompt_terms(user_id: str) -> list[str]:
+def _fetch_active_user_glossary_entries(user_id: str) -> list[dict]:
     if not user_id:
         return []
     try:
@@ -9017,9 +9103,13 @@ def _fetch_active_user_glossary_prompt_terms(user_id: str) -> list[str]:
         print(f"User glossary prompt terms unavailable: {e}")
         return []
 
+    return response.data or []
+
+
+def _glossary_entries_to_prompt_terms(rows: list[dict]) -> list[str]:
     prompt_terms = []
     seen = set()
-    for row in response.data or []:
+    for row in rows:
         try:
             prompt_term = _format_user_glossary_prompt_term(row)
         except Exception as e:
@@ -9031,6 +9121,10 @@ def _fetch_active_user_glossary_prompt_terms(user_id: str) -> list[str]:
         seen.add(key)
         prompt_terms.append(prompt_term)
     return prompt_terms
+
+
+def _fetch_active_user_glossary_prompt_terms(user_id: str) -> list[str]:
+    return _glossary_entries_to_prompt_terms(_fetch_active_user_glossary_entries(user_id))
 
 
 def _merge_custom_terms(*term_groups: list[str] | None) -> list[str]:

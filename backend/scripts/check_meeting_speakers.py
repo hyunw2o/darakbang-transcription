@@ -266,7 +266,7 @@ class PipelineChecks(OfflineChecks):
                      "_set_task_pipeline_progress", "_increment_user_usage_seconds", "_persist_transcription_usage_summary",
                      "_clear_task_runtime_state", "_release_active_source_job", "_log_stage_memory", "_touch_task_runtime_state"]:
             mocks[name] = self.stack.enter_context(patch.object(api, name))
-        self.stack.enter_context(patch.object(api, "_fetch_active_user_glossary_prompt_terms", return_value=[]))
+        self.stack.enter_context(patch.object(api, "_fetch_active_user_glossary_entries", return_value=[]))
         self.stack.enter_context(patch.object(api, "_should_use_whisper_pipeline", return_value=True))
         self.stack.enter_context(patch.object(api, "whisper_transcribe", return_value=BODY))
         self.stack.enter_context(patch.object(api, "gemini_correct_and_structure", new=AsyncMock(
