@@ -64,3 +64,16 @@ Vercel의 Root Directory는 `frontend`로 지정하고, Build and Deployment에�
 - React 18
 - Tailwind CSS
 - Fetch API
+
+## 배포 (Cloudflare Pages)
+
+Vercel을 대체하는 정적 배포입니다. 서버 기능(API 라우트, SSR, middleware)을 쓰지 않으므로
+`next build`의 정적 내보내기(`out/`)를 그대로 올립니다.
+
+- Root directory: `frontend` (저장소 루트의 `shared/`도 함께 클론되므로 별도 설정 불필요)
+- Build command: `npm run build:cloudflare`
+- Build output directory: `out`
+- 환경변수: 코드 기본값이 운영 값이므로 필수 항목은 없습니다. 바꿀 값만 `NEXT_PUBLIC_*`로 지정합니다.
+
+보안 헤더는 `securityHeaders.js` 한 곳에서 관리합니다. Vercel/`next start`에서는 `next.config.js`의
+`headers()`가, Cloudflare에서는 빌드 후 생성되는 `out/_headers`가 같은 값을 적용합니다.

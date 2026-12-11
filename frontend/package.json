@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "build:cloudflare": "NEXT_OUTPUT=export next build && node scripts/write_cloudflare_headers.cjs"
   },
   "dependencies": {
     "@tailwindcss/typography": "^0.5.19",
