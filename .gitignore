@@ -35,8 +35,18 @@ mobile/.env
 # Local generated artifacts
 mallog24-source-copyright.zip
 sessions/
+local_asr_data/
 mobile/*.ipa
 mobile/*.xcarchive
 mobile/ios-export/
 mobile/ios-export*/
 mobile/eas-ios-local-build.log
+
+# Local ASR experiments (private recordings and derived data; never commit to this public repo)
+/학습/
+/lora60/
+/tools/
+/comparison.json
+
+# Oracle VM deployment secrets (copied from Render; never commit)
+deploy/oracle/.env

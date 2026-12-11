@@ -1,0 +1,22 @@
+{$API_DOMAIN} {
+	encode zstd gzip
+
+	# Audio uploads are capped at MAX_UPLOAD_BYTES (100 MB) by the app; leave headroom for multipart overhead.
+	request_body {
+		max_size 120MB
+	}
+
+	# Caddy replaces any client-supplied X-Forwarded-For with the real client IP,
+	# which the app uses for guest and rate limits.
+	reverse_proxy api:10000 {
+		transport http {
+			read_timeout 15m
+			write_timeout 15m
+		}
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
