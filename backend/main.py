@@ -1,7 +1,7 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form, BackgroundTasks, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse, RedirectResponse
-import google.generativeai as genai
+import gemini_sdk as genai
 from openai import OpenAI
 import httpx
 import os
@@ -5390,7 +5390,7 @@ def get_optimal_model():
 
 def _extract_gemini_response_text(response, *, task_id: str = "", context: str = "Gemini") -> str:
     """
-    google-generativeai의 response.text quick accessor는 후보는 있지만 parts가 비어 있으면 예외를 낸다.
+    Gemini 응답의 response.text quick accessor는 후보는 있지만 parts가 비어 있으면 예외를 낸다.
     변환 작업 전체가 SDK 예외 문구로 실패하지 않도록 후보 parts를 직접 확인하고, 비어 있으면 빈 문자열을 반환한다.
     """
     if response is None:
@@ -7422,6 +7422,7 @@ def _is_retryable_gemini_error(error: Exception) -> bool:
     retry_markers = (
         "429",
         "resourceexhausted",
+        "resource_exhausted",
         "quota",
         "timed out",
         "timeout",
@@ -7466,6 +7467,7 @@ def _is_gemini_service_error(error: Exception | BaseException | None) -> bool:
         "google.generativeai",
         "google.api_core",
         "resourceexhausted",
+        "resource_exhausted",
         "finish_reason",
         "valid `part`",
     )
@@ -7476,6 +7478,8 @@ def _is_gemini_service_error(error: Exception | BaseException | None) -> bool:
         "unavailable",
     )
     for item in _walk_exception_chain(error):
+        if genai.is_sdk_error(item):
+            return True
         message = str(item).lower()
         if any(marker in message for marker in gemini_markers):
             return True
@@ -7496,7 +7500,7 @@ def _sanitize_transcription_error(error: Exception | BaseException | str | None)
             )
         if _is_gemini_service_error(error):
             message = str(error).lower()
-            if "429" in message or "quota" in message or "resourceexhausted" in message:
+            if "429" in message or "quota" in message or "resourceexhausted" in message or "resource_exhausted" in message:
                 return (
                     "현재 AI 교정 서버의 사용 한도가 부족해 변환을 완료하지 못했습니다. "
                     "잠시 후 다시 시도하거나 관리자에게 문의해 주세요."
@@ -7637,7 +7641,7 @@ def _transcribe_with_gemini_only(
         return raw_text, corrected_text
     finally:
         try:
-            audio_file.delete()
+            genai.delete_file(audio_file)
         except Exception:
             pass
 

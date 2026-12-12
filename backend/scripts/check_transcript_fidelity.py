@@ -306,7 +306,9 @@ class CorrectionPipelineTests(OfflineTests):
         self.assertEqual(result, " ".join(SENTENCES))
 
     def test_structured_schema_compiles_in_installed_sdk(self):
-        config = api.genai.types.GenerationConfig(response_mime_type="application/json", response_schema=api.EDIT_SCHEMA)
+        from google.genai import types as genai_types
+
+        config = genai_types.GenerateContentConfig(response_mime_type="application/json", response_schema=api.EDIT_SCHEMA)
         self.assertEqual(config.response_mime_type, "application/json")
 
 

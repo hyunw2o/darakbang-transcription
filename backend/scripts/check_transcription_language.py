@@ -197,20 +197,20 @@ class PipelineTests(OfflineTests):
     def test_gemini_only_has_the_same_guard_and_one_retry(self):
         audio = Mock()
         model = Mock()
-        with patch.object(api.genai, "upload_file", return_value=audio), patch.object(api.genai, "GenerativeModel", return_value=model) as factory, patch.object(api, "_extract_gemini_response_text", side_effect=[EN, KO]), patch.object(api, "_record_gemini_api_usage"), patch.object(api, "_touch_task_runtime_state"):
+        with patch.object(api.genai, "upload_file", return_value=audio), patch.object(api.genai, "delete_file") as delete_file, patch.object(api.genai, "GenerativeModel", return_value=model) as factory, patch.object(api, "_extract_gemini_response_text", side_effect=[EN, KO]), patch.object(api, "_record_gemini_api_usage"), patch.object(api, "_touch_task_runtime_state"):
             raw, corrected = api._transcribe_with_gemini_only(task_id="test", temp_file_path=str(self.path), source_mime_type="audio/wav", transcription_type="conversation", language="ko", correction_mode="raw")
         self.assertEqual((raw, corrected), (KO, KO))
         self.assertIn(language_instruction("ko"), factory.call_args.kwargs["system_instruction"])
         self.assertEqual(model.generate_content.call_count, 2)
-        audio.delete.assert_called_once()
+        delete_file.assert_called_once_with(audio)
 
     def test_gemini_only_unresolved_mismatch_fails_and_cleans_upload(self):
         audio, model = Mock(), Mock()
-        with patch.object(api.genai, "upload_file", return_value=audio), patch.object(api.genai, "GenerativeModel", return_value=model), patch.object(api, "_extract_gemini_response_text", return_value=EN), patch.object(api, "_record_gemini_api_usage"), patch.object(api, "_touch_task_runtime_state"):
+        with patch.object(api.genai, "upload_file", return_value=audio), patch.object(api.genai, "delete_file") as delete_file, patch.object(api.genai, "GenerativeModel", return_value=model), patch.object(api, "_extract_gemini_response_text", return_value=EN), patch.object(api, "_record_gemini_api_usage"), patch.object(api, "_touch_task_runtime_state"):
             with self.assertRaises(TranscriptionLanguageError):
                 api._transcribe_with_gemini_only(task_id="test", temp_file_path=str(self.path), source_mime_type="audio/wav", transcription_type="conversation", language="ko", correction_mode="raw")
         self.assertEqual(model.generate_content.call_count, 2)
-        audio.delete.assert_called_once()
+        delete_file.assert_called_once_with(audio)
 
     def test_structuring_rejects_translated_unit(self):
         units = source_units(KO)
