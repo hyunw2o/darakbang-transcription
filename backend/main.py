@@ -56,6 +56,7 @@ from transcript_fidelity import (
     EDIT_SCHEMA,
     correction_instruction,
     decode_edits,
+    edit_by_unit,
     fidelity_issue,
     join_owned_chunks,
     merge_opening,
@@ -83,6 +84,7 @@ except Exception:
 # 다락방 용어 임포트
 from church_terms import (
     _normalize_special_term_rules,
+    normalize_remnant_spelling,
     get_gemini_prompt,
     get_gemini_content_prompt,
     get_gemini_correction_prompt,
@@ -5554,12 +5556,17 @@ def _correction_introduces_repetition(source_text: str, corrected_text: str) -> 
     )
 
 
+def _normalize_known_terms(text: str) -> str:
+    """Spellings of known terms are not a wording change for the fidelity guard."""
+    return normalize_remnant_spelling(_normalize_special_term_rules(text))
+
+
 def _guard_correction_fidelity(source_text: str, corrected_text: str) -> tuple[str, str]:
     source = (source_text or "").strip()
     candidate = (corrected_text or "").strip()
     if not source:
         return source, "empty_source"
-    issue = fidelity_issue(source, candidate, normalizer=_normalize_special_term_rules)
+    issue = fidelity_issue(source, candidate, normalizer=_normalize_known_terms)
     return (source, issue) if issue else (candidate, "accepted")
 
 
@@ -7485,7 +7492,7 @@ async def gemini_correct_and_structure(
                     [correction_prompt, f"Batch {index + 1}/{len(batches)}", payload],
                     f"chunk {index + 1}/{len(batches)}",
                 )
-                edited, rejected = decode_edits(batch, response, normalizer=_normalize_special_term_rules)
+                edited, rejected = decode_edits(batch, response, normalizer=_normalize_known_terms)
                 if rejected:
                     print(f"[{task_id}] Fidelity guard: preserved {rejected}/{len(batch)} source units in batch {index + 1}.")
                 return edited
@@ -7750,7 +7757,20 @@ def _postprocess_transcript(
     if normalized_mode == "strict":
         corrected = _enforce_speaker_separation(corrected, transcription_type, language)
     if source_text is not None:
-        corrected, _ = _guard_correction_fidelity(source_text, corrected)
+        guarded, action = _guard_correction_fidelity(source_text, corrected)
+        if action != "accepted":
+            # Keep the safe edits: retry sentence by sentence, then without the rule-based edits.
+            by_unit = edit_by_unit(
+                text,
+                lambda unit: correct_text(unit, transcription_type, language, correction_mode=normalized_mode),
+                _normalize_known_terms,
+                normalizer=_normalize_known_terms,
+            )
+            for candidate in (by_unit, text):
+                guarded, action = _guard_correction_fidelity(source_text, candidate)
+                if action == "accepted":
+                    break
+        corrected = guarded
         if language_mismatch(corrected, language) and not language_mismatch(source_text, language):
             corrected = source_text
     return _normalize_transcript_line_breaks(corrected)

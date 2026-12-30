@@ -3009,6 +3009,16 @@ def _normalize_droa_church_mentions(text: str) -> str:
     return corrected
 
 
+def normalize_remnant_spelling(text: str) -> str:
+    """'렘넌트'로만 볼 수 있는 오인식 표기를 복원한다. 원문 보존 검사도 같은 규칙으로 비교한다."""
+    import re
+
+    corrected = re.sub(r"(?:램|렘|랩|레|렙)\s*(?:넌트|논트|런트|먼트|난트|넌뜨|런뜨)", "렘넌트", text or "")
+    # 검수 음원에서 확인된 표기. 띄어 쓴 '랩 렌트' 같은 일반 표현은 건드리지 않는다.
+    corrected = re.sub(r"(?:램|렘|랩|렙)(?:몬트|렌트|루트)", "렘넌트", corrected)
+    return re.sub(r"레\s*므\s*난트", "렘넌트", corrected)
+
+
 def _normalize_korean_slurred_church_terms(text: str) -> str:
     """발음이 뭉개져도 교회/성경 맥락에서 안전한 핵심 단어를 복원한다."""
     import re
@@ -3016,10 +3026,7 @@ def _normalize_korean_slurred_church_terms(text: str) -> str:
     if not text:
         return text
 
-    corrected = text
-    corrected = re.sub(r"(?:램|렘|랩|레|렙)\s*(?:넌트|논트|런트|먼트|난트|넌뜨|런뜨)", "렘넌트", corrected)
-    corrected = re.sub(r"레\s*므\s*난트", "렘넌트", corrected)
-    corrected = re.sub(r"레\s*넌트", "렘넌트", corrected)
+    corrected = normalize_remnant_spelling(text)
 
     corrected = re.sub(r"예수\s*그리스\s*(?:도|또)", "예수 그리스도", corrected)
     corrected = re.sub(r"예수\s*그리\s*스도", "예수 그리스도", corrected)

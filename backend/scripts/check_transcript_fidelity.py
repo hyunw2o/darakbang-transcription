@@ -136,6 +136,45 @@ class FidelityTests(OfflineTests):
         self.assertEqual(api._guard_correction_fidelity(source, corrected), (corrected, "accepted"))
         self.assertEqual(api._guard_correction_fidelity(source, corrected + " " + corrected)[0], source)
 
+    def test_one_unsafe_rule_edit_does_not_discard_the_others(self):
+        term = "우리 랩런트들에게 새 악보를 나누어 주었습니다."
+        for unsafe in ["자, 이제 본문을 보겠습니다.", "창세기 3장 15절 말씀을 보겠습니다.", "오천 종족을 살려야 합니다."]:
+            for mode in ["normal", "strict"]:
+                source = " ".join([SENTENCES[0], term, unsafe, "이게 핵심입니다."])
+                with self.subTest(unsafe=unsafe, mode=mode):
+                    result = api._postprocess_transcript(source, "sermon", "ko", mode, source_text=source)
+                    self.assertIn("우리 렘넌트들에게", result)
+                    self.assertIn("이것이 핵심입니다.", result)
+                    self.assertIn(unsafe, result)  # the unsafe edit itself is still refused
+                    self.assertEqual(api._guard_correction_fidelity(source, result), (result, "accepted"))
+
+    def test_term_is_fixed_inside_a_sentence_with_an_unsafe_edit(self):
+        source = "자 우리 랩런트들에게 새 악보를 나누어 줍니다."
+        self.assertEqual(api._postprocess_transcript(source, "sermon", "ko", "normal", source_text=source),
+                         "자 우리 렘넌트들에게 새 악보를 나누어 줍니다.")
+
+    def test_accepted_ai_edits_and_layout_survive_an_unsafe_rule_edit(self):
+        source = "장노님이 말씀하셨습니다. 자, 이제 본문을 보겠습니다."
+        edited = "서론\n\n장로님이 말씀하셨습니다.\n\n본론\n\n자, 이제 본문을 보겠습니다."
+        result = api._postprocess_transcript(edited, "sermon", "ko", "normal", source_text=source)
+        self.assertEqual(result, edited)
+
+    def test_added_or_missing_speech_is_still_refused_after_sentence_retry(self):
+        source = " ".join(SENTENCES[:4] + ["자, 이제 본문을 보겠습니다."])
+        for text in [source + " 여러분 모두 아멘 하시기 바랍니다.", " ".join(SENTENCES[:3] + ["자, 이제 본문을 보겠습니다."]),
+                     source.replace("월요일부터", "월요일부터 삼일간"), source + " " + SENTENCES[0]]:
+            with self.subTest(text=text[-30:]):
+                self.assertEqual(api._postprocess_transcript(text, "sermon", "ko", "normal", source_text=source), source)
+
+    def test_known_misspellings_of_remnant(self):
+        for wrong in ["랩런트", "렘먼트", "랩몬트", "랩렌트", "렘루트", "렘 난트", "레므난트"]:
+            source = f"{wrong}들이 함께 기도합니다."
+            with self.subTest(wrong=wrong):
+                self.assertEqual(api._postprocess_transcript(source, "sermon", "ko", "normal", source_text=source),
+                                 "렘넌트들이 함께 기도합니다.")
+        for text in ["렌트 비용을 확인합니다.", "새로운 루트를 찾았습니다.", "랩 렌트를 알아봅니다."]:
+            self.assertEqual(api._postprocess_transcript(text, "conversation", "ko", "normal", source_text=text), text)
+
     def test_source_ids_represent_occurrences(self):
         units = source_units((SENTENCES[0] + " ") * 5)
         self.assertEqual([u.id for u in units], list(range(5)))

@@ -107,6 +107,28 @@ def faithful_edit(source: str, candidate: str, *, normalizer: Callable[[str], st
     return changed <= max(2, math.ceil(len(before) * 0.3))
 
 
+def edit_by_unit(
+    text: str, *edits: Callable[[str], str], normalizer: Callable[[str], str] | None = None,
+) -> str:
+    """Edit each sentence on its own, so one unsafe edit cannot discard the others.
+
+    For every sentence the first faithful edit wins; without one its wording is kept.
+    Line breaks and the spacing between sentences are preserved.
+    """
+    def edit_unit(unit: str) -> str:
+        for edit in edits:
+            candidate = edit(unit).strip()
+            if candidate and "\n" not in candidate and faithful_edit(unit, candidate, normalizer=normalizer):
+                return candidate
+        return unit
+
+    lines = []
+    for line in (text or "").split("\n"):
+        parts = re.split(r"((?<=[.!?。！？])\s+)", line)
+        lines.append("".join(edit_unit(part) if part.strip() else part for part in parts))
+    return "\n".join(lines)
+
+
 def _body_without_added_headings(source: str, candidate: str) -> str:
     headings = {heading for values in HEADINGS.values() for heading in values if heading}
     available = Counter(line.strip() for line in source.splitlines())

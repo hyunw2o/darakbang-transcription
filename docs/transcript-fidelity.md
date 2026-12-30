@@ -27,6 +27,9 @@
   summary appended to the verbatim body; the separate summarization API remains.
 - Final source-alignment checks also cover deterministic and optional fine-tuned
   postprocessing. Raw and corrected transcripts remain separately stored.
+- If rule-based postprocessing fails that check, it is repeated sentence by sentence:
+  only the unsafe sentence keeps its wording (known term spellings are still fixed),
+  and accepted AI edits and layout are kept. The raw text is used only if this also fails.
 
 The Gemini call uses its [structured output contract](https://ai.google.dev/api/generate-content#v1beta.GenerationConfig),
 plus local validation; schema-valid JSON alone is not trusted for content fidelity.
